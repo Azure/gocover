@@ -116,7 +116,8 @@ func (full *fullCover) dump(ctx context.Context) error {
 }
 
 func (full *fullCover) generateStatistics() (*report.Statistics, error) {
-	packages, err := parser.NewParser(full.coverFilenames, full.logger).Parse(nil)
+	moduleRoot := filepath.Join(full.repositoryPath, full.moduleDir)
+	packages, err := parser.NewParserWithModule(full.coverFilenames, moduleRoot, full.modulePath, full.logger).Parse(nil)
 	if err != nil {
 		return nil, err
 	}
@@ -130,9 +131,13 @@ func (full *fullCover) generateStatistics() (*report.Statistics, error) {
 		full.logger.Debugf("package: %s", pkg.Name)
 		full.ignoreProfiles = append(full.ignoreProfiles, pkg.IgnoreProfiles...)
 
-		p, err := build.Import(pkg.Name, ".", build.FindOnly)
-		if err != nil {
-			return nil, fmt.Errorf("build import %w", err)
+		pkgRoot := pkg.Root
+		if pkgRoot == "" {
+			p, err := build.Import(pkg.Name, ".", build.FindOnly)
+			if err != nil {
+				return nil, fmt.Errorf("build import %w", err)
+			}
+			pkgRoot = p.Root
 		}
 
 		for _, fun := range pkg.Functions {
@@ -140,7 +145,7 @@ func (full *fullCover) generateStatistics() (*report.Statistics, error) {
 			if ok := inExclueds(
 				full.excludeFiles,
 				full.excludePatterns,
-				formatFilePath(p.Root, fun.File, full.modulePath),
+				formatFilePath(pkgRoot, fun.File, full.modulePath),
 				full.logger,
 			); ok {
 				continue
@@ -150,7 +155,7 @@ func (full *fullCover) generateStatistics() (*report.Statistics, error) {
 			coverProfile, ok := m[fun.File]
 			if !ok {
 				coverProfile = &report.CoverageProfile{
-					FileName: formatFilePath(p.Root, fun.File, full.modulePath),
+					FileName: formatFilePath(pkgRoot, fun.File, full.modulePath),
 				}
 				m[fun.File] = coverProfile
 				statistics.CoverageProfile = append(statistics.CoverageProfile, coverProfile)
@@ -170,7 +175,7 @@ func (full *fullCover) generateStatistics() (*report.Statistics, error) {
 				section.Contents = append(section.Contents, fileContents[i-1])
 			}
 
-			node := full.coverageTree.FindOrCreate(strings.TrimPrefix(fun.File, p.Root))
+			node := full.coverageTree.FindOrCreate(strings.TrimPrefix(fun.File, pkgRoot))
 
 			var total, ignored, covered, coveredButIgnored int
 			violated := false

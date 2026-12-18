@@ -1,6 +1,9 @@
 package parser
 
 import (
+	"go/build"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/Azure/gocover/pkg/gittool"
@@ -23,6 +26,55 @@ var (
 )
 
 func TestParser(t *testing.T) {
+	t.Run("buildPackageCache resolves in-module packages without build.Import", func(t *testing.T) {
+		profiles, err := cover.ParseProfiles("testdata/cover.out")
+		assert.NoError(t, err)
+
+		importCalls := 0
+		p := &Parser{
+			coverProfiles:     profiles,
+			coverProfileFiles: []string{"testdata/cover.out"},
+			packages:          make(map[string]*Package),
+			packagesCache:     make(packagesCache),
+			importFunc: func(path, srcDir string, mode build.ImportMode) (*build.Package, error) {
+				importCalls++
+				return build.Import(path, srcDir, mode)
+			},
+			logger: logrus.New(),
+		}
+
+		err = p.buildPackageCache()
+		assert.NoError(t, err)
+		assert.Equal(t, 0, importCalls, "in-module packages should not shell out to build.Import")
+
+		expectedRoot, err := filepath.Abs("../..")
+		assert.NoError(t, err)
+		for _, pkg := range allPackages {
+			assert.Contains(t, p.packagesCache, pkg)
+			assert.Contains(t, p.packages, pkg)
+			assert.Equal(t, expectedRoot, p.packages[pkg].Root)
+			assert.Equal(t, expectedRoot, p.packagesCache[pkg].Root)
+		}
+	})
+
+	t.Run("resolveModulePackage guards nested go.mod and external packages", func(t *testing.T) {
+		tmp := t.TempDir()
+		assert.NoError(t, os.MkdirAll(filepath.Join(tmp, "pkg/a"), 0o755))
+		assert.NoError(t, os.MkdirAll(filepath.Join(tmp, "nested/sub"), 0o755))
+		assert.NoError(t, os.WriteFile(filepath.Join(tmp, "nested/go.mod"), []byte("module example.com/root/nested\n"), 0o644))
+
+		pkg, ok := resolveModulePackage("example.com/root/pkg/a", tmp, "example.com/root")
+		assert.True(t, ok)
+		assert.Equal(t, filepath.Join(tmp, "pkg/a"), pkg.Dir)
+		assert.Equal(t, tmp, pkg.Root)
+
+		_, ok = resolveModulePackage("example.com/root/nested/sub", tmp, "example.com/root")
+		assert.False(t, ok, "nested module package must fall back to build.Import")
+
+		_, ok = resolveModulePackage("example.com/other/pkg", tmp, "example.com/root")
+		assert.False(t, ok, "external package must fall back to build.Import")
+	})
+
 	t.Run("buildPackageCache", func(t *testing.T) {
 		profiles, err := cover.ParseProfiles("testdata/cover.out")
 		assert.NoError(t, err)
