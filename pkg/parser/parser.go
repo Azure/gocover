@@ -6,6 +6,7 @@ import (
 	"go/build"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/Azure/gocover/pkg/annotation"
 	"github.com/Azure/gocover/pkg/gittool"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/cover"
 )
 
@@ -22,11 +24,23 @@ func NewParser(
 	coverProfileFiles []string,
 	logger logrus.FieldLogger,
 ) *Parser {
+	return NewParserWithModule(coverProfileFiles, "", "", logger)
+}
+
+func NewParserWithModule(
+	coverProfileFiles []string,
+	moduleRoot string,
+	modulePath string,
+	logger logrus.FieldLogger,
+) *Parser {
 	return &Parser{
 		coverProfileFiles: coverProfileFiles,
 		coverProfiles:     make([]*cover.Profile, 0),
 		packages:          make(map[string]*Package),
 		packagesCache:     make(packagesCache),
+		moduleRoot:        moduleRoot,
+		modulePath:        modulePath,
+		importFunc:        build.Import,
 		logger:            logger.WithField("source", "Parser"),
 	}
 }
@@ -37,6 +51,9 @@ type Parser struct {
 	packagesCache     packagesCache
 	coverProfileFiles []string
 	coverProfiles     []*cover.Profile
+	moduleRoot        string
+	modulePath        string
+	importFunc        func(path, srcDir string, mode build.ImportMode) (*build.Package, error)
 
 	logger logrus.FieldLogger
 }
@@ -96,6 +113,27 @@ func (parser *Parser) filterCoverProfiles(changes []*gittool.Change) error {
 
 // buildPackageCache builds a cache of packages for all cover profiles.
 func (parser *Parser) buildPackageCache() error {
+	moduleRoot, modulePath := parser.moduleRoot, parser.modulePath
+	if moduleRoot == "" || modulePath == "" {
+		if root, path, ok := discoverCurrentModule(); ok {
+			moduleRoot, modulePath = root, path
+		}
+	}
+	if moduleRoot != "" {
+		if absRoot, err := filepath.Abs(moduleRoot); err == nil {
+			moduleRoot = absRoot
+		}
+	}
+
+	importFn := parser.importFunc
+	if importFn == nil {
+		importFn = build.Import
+	}
+
+	fallbackSrcDir := "."
+	if moduleRoot != "" {
+		fallbackSrcDir = moduleRoot
+	}
 
 	for _, profile := range parser.coverProfiles {
 		dir, _ := filepath.Split(profile.FileName)
@@ -104,16 +142,90 @@ func (parser *Parser) buildPackageCache() error {
 		}
 		_, ok := parser.packagesCache[dir]
 		if !ok {
-			pkg, err := build.Import(dir, ".", build.FindOnly)
-			if err != nil {
-				return err
+			pkg, ok := resolveModulePackage(dir, moduleRoot, modulePath)
+			if !ok {
+				var err error
+				pkg, err = importFn(dir, fallbackSrcDir, build.FindOnly)
+				if err != nil {
+					return err
+				}
 			}
 			parser.packagesCache[dir] = pkg
-			parser.packages[pkg.ImportPath] = &Package{Name: pkg.ImportPath}
+			parser.packages[pkg.ImportPath] = &Package{Name: pkg.ImportPath, Root: pkg.Root}
 		}
 	}
 
 	return nil
+}
+
+// discoverCurrentModule walks up from the current working directory to locate
+// the enclosing go.mod file and returns its directory and module path.
+func discoverCurrentModule() (string, string, bool) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", "", false
+	}
+	dir := wd
+	for {
+		goModPath := filepath.Join(dir, "go.mod")
+		if bs, err := os.ReadFile(goModPath); err == nil {
+			if modPath := modfile.ModulePath(bs); modPath != "" {
+				return dir, modPath, true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", "", false
+		}
+		dir = parent
+	}
+}
+
+// resolveModulePackage resolves an in-module package directory directly from
+// moduleRoot/modulePath without invoking go/build.Import (which shells out to
+// `go list` per package in module mode). Returns false for packages outside the
+// module or inside a nested go.mod so callers fall back to build.Import.
+func resolveModulePackage(importPath, moduleRoot, modulePath string) (*build.Package, bool) {
+	if moduleRoot == "" || modulePath == "" {
+		return nil, false
+	}
+	moduleRoot = filepath.Clean(moduleRoot)
+	var rel string
+	if importPath == modulePath {
+		rel = ""
+	} else if strings.HasPrefix(importPath, modulePath+"/") {
+		rel = strings.TrimPrefix(importPath, modulePath+"/")
+	} else {
+		return nil, false
+	}
+
+	pkgDir := moduleRoot
+	if rel != "" {
+		pkgDir = filepath.Join(moduleRoot, filepath.FromSlash(rel))
+		// Do not cross into a nested module boundary.
+		cur := pkgDir
+		for cur != moduleRoot {
+			if _, err := os.Stat(filepath.Join(cur, "go.mod")); err == nil {
+				return nil, false
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				return nil, false
+			}
+			cur = parent
+		}
+	}
+
+	info, err := os.Stat(pkgDir)
+	if err != nil || !info.IsDir() {
+		return nil, false
+	}
+
+	return &build.Package{
+		ImportPath: importPath,
+		Dir:        pkgDir,
+		Root:       moduleRoot,
+	}, true
 }
 
 // wrapper for Statement

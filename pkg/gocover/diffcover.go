@@ -175,7 +175,8 @@ func (diff *diffCover) generateStatistics() (*report.Statistics, error) {
 		return statistics, nil
 	}
 
-	packages, err := parser.NewParser(diff.coverFilenames, diff.logger).Parse(changes)
+	moduleRoot := filepath.Join(diff.repositoryPath, diff.moduleDir)
+	packages, err := parser.NewParserWithModule(diff.coverFilenames, moduleRoot, diff.modulePath, diff.logger).Parse(changes)
 	if err != nil {
 		return nil, err
 	}
@@ -188,9 +189,13 @@ func (diff *diffCover) generateStatistics() (*report.Statistics, error) {
 		diff.logger.Debugf("package: %s", pkg.Name)
 		diff.ignoreProfiles = append(diff.ignoreProfiles, pkg.IgnoreProfiles...)
 
-		p, err := build.Import(pkg.Name, ".", build.FindOnly)
-		if err != nil {
-			return nil, fmt.Errorf("build import %w", err)
+		pkgRoot := pkg.Root
+		if pkgRoot == "" {
+			p, err := build.Import(pkg.Name, ".", build.FindOnly)
+			if err != nil {
+				return nil, fmt.Errorf("build import %w", err)
+			}
+			pkgRoot = p.Root
 		}
 
 		for _, fun := range pkg.Functions {
@@ -199,7 +204,7 @@ func (diff *diffCover) generateStatistics() (*report.Statistics, error) {
 			coverProfile, ok := m[fun.File]
 			if !ok {
 				coverProfile = &report.CoverageProfile{
-					FileName: formatFilePath(p.Root, fun.File, diff.modulePath),
+					FileName: formatFilePath(pkgRoot, fun.File, diff.modulePath),
 				}
 				m[fun.File] = coverProfile
 			}
@@ -251,7 +256,7 @@ func (diff *diffCover) generateStatistics() (*report.Statistics, error) {
 				if ok := inExclueds(
 					diff.excludeFiles,
 					diff.excludePatterns,
-					formatFilePath(p.Root, fun.File, diff.modulePath),
+					formatFilePath(pkgRoot, fun.File, diff.modulePath),
 					diff.logger,
 				); ok {
 					continue
@@ -268,7 +273,7 @@ func (diff *diffCover) generateStatistics() (*report.Statistics, error) {
 				if _, ok := added[fun.File]; !ok {
 					statistics.CoverageProfile = append(statistics.CoverageProfile, coverProfile)
 					added[fun.File] = coverProfile
-					keep[fun.File] = p.Root
+					keep[fun.File] = pkgRoot
 				}
 			}
 		}

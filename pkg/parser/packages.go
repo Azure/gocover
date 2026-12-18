@@ -14,6 +14,9 @@ type Package struct {
 	// Name is the canonical path of the package.
 	Name string
 
+	// Root is the root directory of the module or GOPATH containing the package.
+	Root string `json:"Root,omitempty"`
+
 	// Functions is a list of functions registered with this package.
 	Functions []*Function
 
