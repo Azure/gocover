@@ -130,6 +130,11 @@ func (parser *Parser) buildPackageCache() error {
 		importFn = build.Import
 	}
 
+	fallbackSrcDir := "."
+	if moduleRoot != "" {
+		fallbackSrcDir = moduleRoot
+	}
+
 	for _, profile := range parser.coverProfiles {
 		dir, _ := filepath.Split(profile.FileName)
 		if dir != "" {
@@ -140,7 +145,7 @@ func (parser *Parser) buildPackageCache() error {
 			pkg, ok := resolveModulePackage(dir, moduleRoot, modulePath)
 			if !ok {
 				var err error
-				pkg, err = importFn(dir, ".", build.FindOnly)
+				pkg, err = importFn(dir, fallbackSrcDir, build.FindOnly)
 				if err != nil {
 					return err
 				}
@@ -184,6 +189,7 @@ func resolveModulePackage(importPath, moduleRoot, modulePath string) (*build.Pac
 	if moduleRoot == "" || modulePath == "" {
 		return nil, false
 	}
+	moduleRoot = filepath.Clean(moduleRoot)
 	var rel string
 	if importPath == modulePath {
 		rel = ""
